@@ -6,7 +6,6 @@
 #include <vector>
 
 namespace lego {
-namespace {
 
 float srgbChannelToLinear(int c) {
   float s = static_cast<float>(c) / 255.0f;
@@ -15,8 +14,6 @@ float srgbChannelToLinear(int c) {
   }
   return std::pow((s + 0.055f) / 1.055f, 2.4f);
 }
-
-}  // namespace
 
 OkLab srgbToOklab(int r, int g, int b) {
   float lr = srgbChannelToLinear(r);

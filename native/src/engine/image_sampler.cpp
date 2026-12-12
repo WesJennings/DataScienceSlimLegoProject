@@ -106,12 +106,15 @@ ImageBuffer toStudGridByBlockSize(const int* src, int sw, int sh, int blockSize)
 ImageBuffer toStudGrid(const int* src, int sw, int sh, int targetStudWidth) {
   int tw = std::min(targetStudWidth, sw);
   int th = std::min(gridHeightFor(sw, sh, targetStudWidth), sh);
-  if (tw < 1) {
-    tw = 1;
+  return toStudGridExact(src, sw, sh, tw, th);
+}
+
+ImageBuffer toStudGridExact(const int* src, int sw, int sh, int tw, int th) {
+  if (sw < 1 || sh < 1) {
+    throw std::invalid_argument("image dimensions must be positive");
   }
-  if (th < 1) {
-    th = 1;
-  }
+  tw = std::max(1, std::min(tw, sw));
+  th = std::max(1, std::min(th, sh));
   ImageBuffer out;
   out.width = tw;
   out.height = th;
@@ -126,6 +129,24 @@ ImageBuffer toStudGrid(const int* src, int sw, int sh, int targetStudWidth) {
     }
   }
   return out;
+}
+
+void gridSizeForLongestSide(int srcWidth, int srcHeight, int longestSideStuds, int* gridWidth,
+                            int* gridHeight) {
+  if (srcWidth < 1 || srcHeight < 1) {
+    throw std::invalid_argument("image dimensions must be positive");
+  }
+  if (longestSideStuds < 1) {
+    throw std::invalid_argument("longestSideStuds must be >= 1");
+  }
+  int longSrc = std::max(srcWidth, srcHeight);
+  int shortSrc = std::min(srcWidth, srcHeight);
+  int longOut = std::min(longestSideStuds, longSrc);
+  int shortOut = static_cast<int>(
+      std::llround(static_cast<double>(shortSrc) * longOut / longSrc));
+  shortOut = std::max(1, std::min(shortOut, shortSrc));
+  *gridWidth = srcWidth >= srcHeight ? longOut : shortOut;
+  *gridHeight = srcWidth >= srcHeight ? shortOut : longOut;
 }
 
 }  // namespace lego

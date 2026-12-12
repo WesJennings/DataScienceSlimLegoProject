@@ -228,4 +228,57 @@ Catalog loadCatalog(const std::string& dbPath) {
   return cat;
 }
 
+Catalog makeSmokeCatalog() {
+  struct SmokeColor {
+    int id;
+    const char* name;
+    const char* rgb;
+  };
+  static const SmokeColor kColors[] = {
+      {0, "Black", "05131D"},          {1, "Blue", "0055BF"},
+      {2, "Green", "237841"},          {4, "Red", "C91A09"},
+      {14, "Yellow", "F2CD37"},        {15, "White", "FFFFFF"},
+      {71, "Light Bluish Gray", "A0A5A9"}, {72, "Dark Bluish Gray", "6C6E68"},
+  };
+  Catalog cat;
+  cat.dbPath = "builtin-smoke";
+  auto footprints = buildFootprints();
+  for (const SmokeColor& c : kColors) {
+    cat.palette.push_back(makeElement(DEFAULT_STUD_PART, c.id, c.name, c.rgb));
+    cat.plates.byColor[c.id] = footprints;
+  }
+  return cat;
+}
+
+std::string catalogFingerprint(const Catalog& catalog) {
+  uint64_t h = 0xcbf29ce484222325ULL;
+  auto mix = [&h](const std::string& text) {
+    for (unsigned char c : text) {
+      h ^= c;
+      h *= 0x100000001b3ULL;
+    }
+    h ^= 0xFFu;
+    h *= 0x100000001b3ULL;
+  };
+  for (const LegoElement& el : catalog.palette) {
+    mix(el.partNum + "|" + std::to_string(el.colorId) + "|" + el.colorName + "|" + el.rgbHex);
+  }
+  std::set<int> colorIds;
+  for (const auto& kv : catalog.plates.byColor) {
+    colorIds.insert(kv.first);
+  }
+  for (int colorId : colorIds) {
+    mix("color " + std::to_string(colorId));
+    for (const PlateSize& size : catalog.plates.footprintsForColor(colorId)) {
+      mix(size.partNum + ":" + std::to_string(size.w) + "x" + std::to_string(size.h));
+    }
+  }
+  static const char* kHex = "0123456789abcdef";
+  std::string out(16, '0');
+  for (int i = 0; i < 16; i++) {
+    out[15 - i] = kHex[(h >> (4 * i)) & 0xFu];
+  }
+  return out;
+}
+
 }  // namespace lego

@@ -30,7 +30,7 @@ class JavaRandom {
     do {
       bits = next(31);
       val = bits % bound;
-    } while (bits - val + (bound - 1) < 0);
+    } while (static_cast<int64_t>(bits) - val + (bound - 1) > INT32_MAX);
     return val;
   }
 
@@ -52,7 +52,12 @@ class JavaRandom {
   static constexpr int64_t kMask = (1LL << 48) - 1;
 
   int next(int bits) {
-    seed_ = (seed_ * kMultiplier + kAddend) & kMask;
+    // Unsigned arithmetic: the 48-bit LCG product exceeds int64_t and signed
+    // overflow is undefined in C++ (Java wraps).
+    seed_ = static_cast<int64_t>(
+        (static_cast<uint64_t>(seed_) * static_cast<uint64_t>(kMultiplier) +
+         static_cast<uint64_t>(kAddend)) &
+        static_cast<uint64_t>(kMask));
     return static_cast<int>(seed_ >> (48 - bits));
   }
 

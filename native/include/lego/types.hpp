@@ -26,12 +26,45 @@ struct PlacedPart {
   int h = 0;
 };
 
+/**
+ * Solver instrumentation for the course benchmark. Counts are per pack call.
+ * `budgetExhausted` means a wall-clock guard cut the solver short, so the
+ * layout depends on machine speed and is not reproducible across runs.
+ */
+struct PackStats {
+  /** Exact solvers: same-color connected components visited. */
+  int components = 0;
+  /** Exact solvers: components whose minimum piece count was proven. */
+  int exactComponents = 0;
+  /** Exact solvers: components over the 64-cell mask limit (greedy fallback). */
+  int fallbackSizeLimit = 0;
+  /** Exact solvers: components whose search hit the time budget. */
+  int fallbackTimeBudget = 0;
+  /** Anneal: iterations actually run. */
+  int iterations = 0;
+  bool budgetExhausted = false;
+};
+
 struct PackResult {
   std::string modeName;
   std::vector<PlacedPart> placed;
   int64_t elapsedMs = 0;
   std::string status = "ok";
+  PackStats stats;
   int pieceCount() const { return static_cast<int>(placed.size()); }
+};
+
+/**
+ * Per-call solver knobs. The defaults reproduce the upstream engine exactly
+ * (seed 42, 4000 annealing iterations, built-in time guards).
+ */
+struct PackOptions {
+  /** RNG seed for stochastic solvers (anneal). */
+  int64_t seed = 42;
+  /** Fixed annealing iteration budget. */
+  int annealMaxIters = 4000;
+  /** Wall-clock guard for one pack call in ms. <= 0 keeps the solver's built-in guard. */
+  int64_t timeBudgetMs = 0;
 };
 
 struct LegoElement {

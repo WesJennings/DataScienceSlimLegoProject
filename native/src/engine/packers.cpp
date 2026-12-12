@@ -60,9 +60,11 @@ struct SearchState {
   bool hasBest = false;
 };
 
+enum class ComponentOutcome { Exact, SizeLimit, TimeBudget };
+
 struct ComponentResult {
   std::vector<PlacedPart> placed;
-  bool exact = true;
+  ComponentOutcome outcome = ComponentOutcome::Exact;
 };
 
 constexpr int EXACT_CELL_LIMIT = 64;
@@ -252,8 +254,11 @@ ComponentResult packExactComponent(const PlateCatalog& catalog, const StudGrid& 
     return {};
   }
   const std::string& colorName = studs[cells[0].second][cells[0].first].colorName;
-  if (static_cast<int>(cells.size()) > EXACT_CELL_LIMIT || timeBudgetMs <= 0) {
-    return {greedyComponent(catalog, studs, cells, w, h), false};
+  if (static_cast<int>(cells.size()) > EXACT_CELL_LIMIT) {
+    return {greedyComponent(catalog, studs, cells, w, h), ComponentOutcome::SizeLimit};
+  }
+  if (timeBudgetMs <= 0) {
+    return {greedyComponent(catalog, studs, cells, w, h), ComponentOutcome::TimeBudget};
   }
 
   int n = static_cast<int>(cells.size());
@@ -270,7 +275,7 @@ ComponentResult packExactComponent(const PlateCatalog& catalog, const StudGrid& 
   }
 
   if (!ss.hasBest) {
-    return {greedyComponent(catalog, studs, cells, w, h), false};
+    return {greedyComponent(catalog, studs, cells, w, h), ComponentOutcome::TimeBudget};
   }
   std::vector<PlacedPart> out;
   out.reserve(ss.bestSolution.size());
@@ -278,7 +283,7 @@ ComponentResult packExactComponent(const PlateCatalog& catalog, const StudGrid& 
     out.push_back(PlacedPart{p.size.partNum, p.colorId, p.colorName, p.x, p.y,
                              p.size.w, p.size.h});
   }
-  return {out, !ss.timedOut};
+  return {out, ss.timedOut ? ComponentOutcome::TimeBudget : ComponentOutcome::Exact};
 }
 
 void placeAt(const PlateCatalog& catalog, const StudGrid& studs, Covered& covered,
@@ -635,7 +640,7 @@ std::vector<PlacedPart> greedyComponent(const PlateCatalog& catalog, const StudG
 PackResult packGreedy(const PlateCatalog& catalog, const StudGrid& studs) {
   int64_t t0 = nowMs();
   if (studs.empty() || studs[0].empty()) {
-    return PackResult{"greedy", {}, 0, "ok"};
+    return PackResult{"greedy", {}, 0, "ok", {}};
   }
   int h = static_cast<int>(studs.size());
   int w = static_cast<int>(studs[0].size());
@@ -655,13 +660,13 @@ PackResult packGreedy(const PlateCatalog& catalog, const StudGrid& studs) {
       have = true;
     }
   }
-  return PackResult{"greedy", best, nowMs() - t0, "ok"};
+  return PackResult{"greedy", best, nowMs() - t0, "ok", {}};
 }
 
 PackResult packRle(const PlateCatalog& catalog, const StudGrid& studs) {
   int64_t t0 = nowMs();
   if (studs.empty() || studs[0].empty()) {
-    return PackResult{"rle", {}, 0, "ok"};
+    return PackResult{"rle", {}, 0, "ok", {}};
   }
   int h = static_cast<int>(studs.size());
   int w = static_cast<int>(studs[0].size());
@@ -692,13 +697,13 @@ PackResult packRle(const PlateCatalog& catalog, const StudGrid& studs) {
   }
 
   placed = verticalMerge(catalog, placed);
-  return PackResult{"rle", placed, nowMs() - t0, "ok"};
+  return PackResult{"rle", placed, nowMs() - t0, "ok", {}};
 }
 
 PackResult packComponent(const PlateCatalog& catalog, const StudGrid& studs) {
   int64_t t0 = nowMs();
   if (studs.empty() || studs[0].empty()) {
-    return PackResult{"component", {}, 0, "ok"};
+    return PackResult{"component", {}, 0, "ok", {}};
   }
   int h = static_cast<int>(studs.size());
   int w = static_cast<int>(studs[0].size());
@@ -715,22 +720,22 @@ PackResult packComponent(const PlateCatalog& catalog, const StudGrid& studs) {
       all.insert(all.end(), more.begin(), more.end());
     }
   }
-  return PackResult{"component", all, nowMs() - t0, "ok"};
+  return PackResult{"component", all, nowMs() - t0, "ok", {}};
 }
 
 static PackResult packExact(const PlateCatalog& catalog, const StudGrid& studs,
-                            const std::string& modeName, bool dlxHeuristic) {
+                            const std::string& modeName, bool dlxHeuristic,
+                            const PackOptions& options) {
   int64_t t0 = nowMs();
-  int64_t packDeadline = t0 + PACK_TIME_MS;
+  int64_t packDeadline = t0 + (options.timeBudgetMs > 0 ? options.timeBudgetMs : PACK_TIME_MS);
   if (studs.empty() || studs[0].empty()) {
-    return PackResult{modeName, {}, 0, "ok"};
+    return PackResult{modeName, {}, 0, "ok", {}};
   }
   int h = static_cast<int>(studs.size());
   int w = static_cast<int>(studs[0].size());
   Covered visited(h, std::vector<char>(w, 0));
   std::vector<PlacedPart> all;
-  int exactComponents = 0;
-  int fallbackComponents = 0;
+  PackStats stats;
   for (int y = 0; y < h; y++) {
     for (int x = 0; x < w; x++) {
       if (visited[y][x] || !studs[y][x].present) {
@@ -741,34 +746,46 @@ static PackResult packExact(const PlateCatalog& catalog, const StudGrid& studs,
       int64_t budget = std::min(COMPONENT_TIME_MS, std::max(int64_t{0}, packDeadline - nowMs()));
       auto cr = packExactComponent(catalog, studs, cells, colorId, w, h, budget, dlxHeuristic);
       all.insert(all.end(), cr.placed.begin(), cr.placed.end());
-      if (cr.exact) {
-        exactComponents++;
-      } else {
-        fallbackComponents++;
+      stats.components++;
+      switch (cr.outcome) {
+        case ComponentOutcome::Exact:
+          stats.exactComponents++;
+          break;
+        case ComponentOutcome::SizeLimit:
+          stats.fallbackSizeLimit++;
+          break;
+        case ComponentOutcome::TimeBudget:
+          stats.fallbackTimeBudget++;
+          break;
       }
     }
   }
+  stats.budgetExhausted = stats.fallbackTimeBudget > 0;
+  int fallbackComponents = stats.fallbackSizeLimit + stats.fallbackTimeBudget;
   std::string status = fallbackComponents == 0
                            ? "optimal"
-                           : "exact_partial (" + std::to_string(exactComponents) +
+                           : "exact_partial (" + std::to_string(stats.exactComponents) +
                                  " exact blobs, " + std::to_string(fallbackComponents) +
                                  " greedy fallback)";
-  return PackResult{modeName, all, nowMs() - t0, status};
+  return PackResult{modeName, all, nowMs() - t0, status, stats};
 }
 
-PackResult packIlp(const PlateCatalog& catalog, const StudGrid& studs) {
-  return packExact(catalog, studs, "ilp", false);
+PackResult packIlp(const PlateCatalog& catalog, const StudGrid& studs,
+                   const PackOptions& options) {
+  return packExact(catalog, studs, "ilp", false, options);
 }
 
-PackResult packDlx(const PlateCatalog& catalog, const StudGrid& studs) {
-  return packExact(catalog, studs, "dlx", true);
+PackResult packDlx(const PlateCatalog& catalog, const StudGrid& studs,
+                   const PackOptions& options) {
+  return packExact(catalog, studs, "dlx", true, options);
 }
 
-PackResult packAnneal(const PlateCatalog& catalog, const StudGrid& studs) {
+PackResult packAnneal(const PlateCatalog& catalog, const StudGrid& studs,
+                      const PackOptions& options) {
   int64_t t0 = nowMs();
-  int64_t deadline = t0 + ANNEAL_TIME_MS;
+  int64_t deadline = t0 + (options.timeBudgetMs > 0 ? options.timeBudgetMs : ANNEAL_TIME_MS);
   if (studs.empty() || studs[0].empty()) {
-    return PackResult{"anneal", {}, 0, "ok"};
+    return PackResult{"anneal", {}, 0, "ok", {}};
   }
 
   PackResult seed = packGreedy(catalog, studs);
@@ -780,12 +797,15 @@ PackResult packAnneal(const PlateCatalog& catalog, const StudGrid& studs) {
   int h = static_cast<int>(studs.size());
   int w = static_cast<int>(studs[0].size());
   double temperature = std::max(5.0, seedCount * 0.02);
-  JavaRandom rng(42);
+  JavaRandom rng(options.seed);
+  PackStats stats;
 
-  for (int iter = 0; iter < ANNEAL_MAX_ITERS; iter++) {
+  for (int iter = 0; iter < options.annealMaxIters; iter++) {
     if (nowMs() > deadline) {
+      stats.budgetExhausted = true;
       break;
     }
+    stats.iterations++;
     int wx = rng.nextInt(w);
     int wy = rng.nextInt(h);
     int ww = std::min(ANNEAL_WINDOW, w - wx);
@@ -814,15 +834,16 @@ PackResult packAnneal(const PlateCatalog& catalog, const StudGrid& studs) {
   }
 
   std::string status = bestCount < seedCount ? "improved" : "ok";
-  return PackResult{"anneal", best, nowMs() - t0, status};
+  return PackResult{"anneal", best, nowMs() - t0, status, stats};
 }
 
-PackResult pack(const std::string& mode, const PlateCatalog& catalog, const StudGrid& studs) {
+PackResult pack(const std::string& mode, const PlateCatalog& catalog, const StudGrid& studs,
+                const PackOptions& options) {
   if (mode == "greedy") {
     return packGreedy(catalog, studs);
   }
   if (mode == "ilp") {
-    return packIlp(catalog, studs);
+    return packIlp(catalog, studs, options);
   }
   if (mode == "rle") {
     return packRle(catalog, studs);
@@ -831,10 +852,10 @@ PackResult pack(const std::string& mode, const PlateCatalog& catalog, const Stud
     return packComponent(catalog, studs);
   }
   if (mode == "dlx") {
-    return packDlx(catalog, studs);
+    return packDlx(catalog, studs, options);
   }
   if (mode == "anneal") {
-    return packAnneal(catalog, studs);
+    return packAnneal(catalog, studs, options);
   }
   throw std::invalid_argument("unknown pack mode: " + mode);
 }

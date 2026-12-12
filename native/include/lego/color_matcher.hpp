@@ -20,6 +20,9 @@ struct PaletteEntry {
   OkLab ok;
 };
 
+/** sRGB transfer function: one 0–255 channel → linear light in [0, 1]. */
+float srgbChannelToLinear(int c);
+
 /** sRGB 0–255 → OKLab. */
 OkLab srgbToOklab(int r, int g, int b);
 
