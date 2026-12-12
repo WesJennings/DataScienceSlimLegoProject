@@ -1,5 +1,6 @@
 #include "lego/bench.hpp"
 
+#include "json_out.hpp"
 #include "runtime_info.hpp"
 
 #include "json.hpp"
@@ -7,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <ostream>
@@ -157,6 +159,11 @@ std::vector<MatchBenchRow> runMatchBench(const Catalog& catalog, const MatchBenc
 
   std::ofstream file;
   if (!cfg.outPath.empty()) {
+    const std::filesystem::path parent = std::filesystem::path(cfg.outPath).parent_path();
+    if (!parent.empty()) {
+      std::error_code ec;
+      std::filesystem::create_directories(parent, ec);
+    }
     file.open(cfg.outPath, std::ios::out | std::ios::trunc);
     if (!file) {
       throw std::runtime_error("could not write " + cfg.outPath);
@@ -172,7 +179,7 @@ std::vector<MatchBenchRow> runMatchBench(const Catalog& catalog, const MatchBenc
   std::vector<MatchBenchRow> rows;
   auto publish = [&](const MatchBenchRow& row) {
     if (file.is_open()) {
-      file << rowToJson(row).dump() << '\n';
+      file << dumpJson(rowToJson(row)) << '\n';
       file.flush();
     }
     if (log) {

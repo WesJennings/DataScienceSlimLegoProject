@@ -38,6 +38,11 @@ struct MatchBackendInfo {
 /** Compile-time facts only; never touches the GPU. */
 bool matchOpenMpCompiled();
 bool matchCudaCompiled();
+/**
+ * GPU architectures the kernel was precompiled for, such as "75,80,86". Other
+ * GPUs compile it from PTX at the first launch. Empty without CUDA.
+ */
+std::string matchCudaArchitectures();
 
 /** Probes the CUDA device on first call (creates the context), then caches. */
 const MatchBackendInfo& matchBackendInfo();
@@ -59,7 +64,7 @@ struct MatchStats {
   std::string backend;
   std::string device;
   int64_t pixels = 0;
-  /** Threads used by the OpenMP backend, otherwise 1. */
+  /** Threads used by the OpenMP backend, or by the CUDA backend's host re-check; otherwise 1. */
   int threads = 1;
   double totalMs = 0;
   /** CUDA only: host-to-device copy, kernel, device-to-host copy, host re-check. */

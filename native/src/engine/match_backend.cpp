@@ -58,20 +58,49 @@ KernelPalette buildKernelPalette(const std::vector<PaletteEntry>& palette) {
   return kp;
 }
 
-/** Turns encoded kernel output into final indices; near-ties go to the reference. */
+/** Below this many pixels a thread team costs more than the re-check itself. */
+constexpr int64_t kParallelRecheckMin = 1 << 16;
+
+/**
+ * Turns encoded kernel output into final indices; near-ties go to the
+ * reference. Each pixel is independent, so large batches use the OpenMP team.
+ * `threads` receives the team size used.
+ */
 int64_t decodeAndRecheck(const std::vector<int32_t>& encoded, const int* argb,
                          const std::vector<PaletteEntry>& palette, const KernelPalette& kp,
-                         std::vector<int>& out) {
+                         std::vector<int>& out, int* threads) {
   int64_t rechecked = 0;
-  const size_t n = encoded.size();
-  for (size_t i = 0; i < n; i++) {
-    int32_t e = encoded[i];
+  int team = 1;
+  const int64_t n = static_cast<int64_t>(encoded.size());
+#if defined(_OPENMP)
+#pragma omp parallel if (n >= kParallelRecheckMin)
+  {
+#pragma omp single
+    team = omp_get_num_threads();
+#pragma omp for schedule(dynamic, 8192) reduction(+ : rechecked)
+    for (int64_t i = 0; i < n; i++) {
+      int32_t e = encoded[static_cast<size_t>(i)];
+      if (e < 0) {
+        out[static_cast<size_t>(i)] = nearestIndex(argb[i], palette);
+        rechecked++;
+      } else {
+        out[static_cast<size_t>(i)] = kp.firstIndex[static_cast<size_t>(e)];
+      }
+    }
+  }
+#else
+  for (int64_t i = 0; i < n; i++) {
+    int32_t e = encoded[static_cast<size_t>(i)];
     if (e < 0) {
-      out[i] = nearestIndex(argb[i], palette);
+      out[static_cast<size_t>(i)] = nearestIndex(argb[i], palette);
       rechecked++;
     } else {
-      out[i] = kp.firstIndex[static_cast<size_t>(e)];
+      out[static_cast<size_t>(i)] = kp.firstIndex[static_cast<size_t>(e)];
     }
+  }
+#endif
+  if (threads) {
+    *threads = team;
   }
   return rechecked;
 }
@@ -97,8 +126,10 @@ std::vector<int> matchCuda(const int* argb, size_t n, const std::vector<PaletteE
                          matchkernel::kRecheckMargin, encoded.data(), &timings);
   std::vector<int> out(n);
   auto t0 = Clock::now();
-  int64_t rechecked = decodeAndRecheck(encoded, argb, palette, kp, out);
+  int recheckThreads = 1;
+  int64_t rechecked = decodeAndRecheck(encoded, argb, palette, kp, out, &recheckThreads);
   if (stats) {
+    stats->threads = recheckThreads;
     stats->device = info.cudaDevice;
     stats->uploadMs = timings.uploadMs;
     stats->kernelMs = timings.kernelMs;
@@ -133,6 +164,10 @@ bool matchOpenMpCompiled() {
 
 bool matchCudaCompiled() {
   return cudaimpl::compiled();
+}
+
+std::string matchCudaArchitectures() {
+  return cudaimpl::architectures();
 }
 
 const MatchBackendInfo& matchBackendInfo() {
@@ -275,9 +310,11 @@ std::vector<int> matchPixelsKernelOnHost(const int* argb, size_t n,
                                                 seed);
   }
   std::vector<int> out(n);
-  int64_t rechecked = decodeAndRecheck(encoded, argb, palette, kp, out);
+  int recheckThreads = 1;
+  int64_t rechecked = decodeAndRecheck(encoded, argb, palette, kp, out, &recheckThreads);
   if (stats) {
     *stats = MatchStats{};
+    stats->threads = recheckThreads;
     stats->backend = "kernel-on-host";
     stats->pixels = static_cast<int64_t>(n);
     stats->rechecked = rechecked;

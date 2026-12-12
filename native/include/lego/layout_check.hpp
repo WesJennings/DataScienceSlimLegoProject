@@ -14,13 +14,23 @@ struct LayoutCheck {
   /** First rule that failed, empty when ok. */
   std::string error;
   int coveredStuds = 0;
+  /**
+   * Accepted 1x1 plates (part 3024) whose color does not list that part in the
+   * catalog. See validateLayout.
+   */
+  int unlisted1x1 = 0;
 };
 
 /**
  * Independent check of a solver's layout against the grid it was given:
- * every part inside the grid, a footprint the catalog lists for that color
- * (or the 1x1 stud), one color under each part, no overlaps, and every
- * present stud covered exactly once.
+ * every part inside the grid, a footprint the catalog lists for that color,
+ * one color under each part, no overlaps, and every present stud covered
+ * exactly once.
+ *
+ * One exception to "listed in the catalog": a 1x1 plate (part 3024) is
+ * accepted in any color, because the packers place it as a last resort when a
+ * color lists no fitting footprint. Those plates are counted in
+ * `unlisted1x1` rather than rejected.
  */
 LayoutCheck validateLayout(const PlateCatalog& catalog, const StudGrid& studs,
                            const std::vector<PlacedPart>& placed);

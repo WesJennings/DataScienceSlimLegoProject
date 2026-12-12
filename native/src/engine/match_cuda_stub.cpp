@@ -9,6 +9,10 @@ bool compiled() {
   return false;
 }
 
+std::string architectures() {
+  return "";
+}
+
 bool probe(std::string* device, std::string* reason) {
   if (device) {
     device->clear();

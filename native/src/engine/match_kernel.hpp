@@ -21,6 +21,11 @@ namespace matchkernel {
  * host reference. GPU and host float math can differ by a few ULP in cbrt and
  * in contracted multiply-adds, which moves a squared distance by under 1e-5.
  * The margin leaves a factor of ten on top of that.
+ *
+ * It is deliberately wide: 2.8% of random pixels are re-checked with the
+ * 69-color catalog palette (0.29% at 1e-5). Lower it only after measuring
+ * the largest device-vs-host difference on a real GPU; a margin below that
+ * difference silently breaks the "identical to the CPU" guarantee.
  */
 constexpr float kRecheckMargin = 1e-4f;
 

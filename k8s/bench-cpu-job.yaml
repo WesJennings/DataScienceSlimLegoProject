@@ -9,6 +9,9 @@
 # CPUS is the whole allocation: request, limit and OpenMP team size. Use 1 for
 # the CPU-only runs and 1 / 2 / 4 for the scaling experiment. RUN_ID must be
 # unique per Job (lowercase letters, digits and dashes).
+#
+# The container runs as uid/gid 10001, so /data/lego/runs on the PVC must be
+# writable by that user. Run k8s/pvc-prep-job.yaml once before the first Job.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -27,9 +30,17 @@ spec:
         mode: cpu
     spec:
       restartPolicy: Never
+      # Private registry: create the secret once, then uncomment.
+      # imagePullSecrets:
+      #   - name: gitlab-registry
       containers:
         - name: bench
           image: ${LEGO_IMAGE}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
           command: ["/app/lego_bench"]
           args:
             - run
@@ -41,8 +52,12 @@ spec:
             - "32"
             - --solvers
             - anneal
+            # Frozen for every CPU allocation. With one pass, 12 tasks over 4
+            # threads is about 3 tasks per thread, and the uneven tail caps
+            # the speedup; 3 passes give each thread about 9 and a longer
+            # batch to time. Change it only for all allocations at once.
             - --repeats
-            - "1"
+            - "3"
             - --seed
             - "8420"
             # Fails fast if the OpenMP team does not equal the allocation.

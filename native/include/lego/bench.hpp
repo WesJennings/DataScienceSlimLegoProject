@@ -101,6 +101,13 @@ struct TaskRecord {
   /** Exact solvers only: every component's minimum was proven. */
   bool provenOptimal = false;
   std::string layoutHash;
+  /**
+   * 1x1 plates (part 3024) the layout uses in a color whose catalog entry does
+   * not list that part. The packers emit these as a last resort and the
+   * validator accepts them, so they are counted. Always 0 with a catalog from
+   * bricks.db, where the palette is exactly the colors that have part 3024.
+   */
+  int unlisted1x1 = 0;
   PackStats stats;
 
   double solverMs = 0;
@@ -142,6 +149,13 @@ struct BenchSummary {
   double totalMs = 0;
   double solverMsSum = 0;
   double validateMsSum = 0;
+  /**
+   * Thread time tasks spent on their own output inside the solve batch:
+   * serializing and writing the record (including waiting for the writer
+   * lock) and the placements file. Sum over tasks, and the longest single call.
+   */
+  double outputMsSum = 0;
+  double outputMsMax = 0;
   /** Process CPU seconds spent inside the solve batch. */
   double batchCpuSeconds = 0;
   double cpuUserSeconds = 0;
@@ -155,6 +169,8 @@ struct BenchSummary {
   int tasksInvalid = 0;
   int tasksError = 0;
   int validMosaics = 0;
+  /** Sum of TaskRecord::unlisted1x1. */
+  int64_t unlisted1x1 = 0;
 
   /**
    * Fingerprint of every task's identity, seed, grid, piece count and layout,

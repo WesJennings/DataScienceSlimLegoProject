@@ -243,6 +243,22 @@ static void testValidator() {
   LayoutCheck ok = validateLayout(cat, grid, good);
   CHECK(ok.ok);
   CHECK(ok.coveredStuds == 8);
+  CHECK(ok.unlisted1x1 == 0);
+
+  // A 1x1 plate in a color that does not list it is the packers' last resort:
+  // accepted, but counted. Any other unlisted footprint is rejected.
+  PlateCatalog noStud = cat;
+  noStud.byColor[0].pop_back();
+  LayoutCheck lastResort = validateLayout(noStud, grid, good);
+  CHECK(lastResort.ok);
+  CHECK(lastResort.unlisted1x1 == 2);
+  PlateCatalog noColor;
+  CHECK(!validateLayout(noColor, grid, good).ok);
+  LayoutCheck allStuds = validateLayout(noColor, solidGrid(2, 1, 7),
+                                        {PlacedPart{"3024", 7, "c", 0, 0, 1, 1},
+                                         PlacedPart{"3024", 7, "c", 1, 0, 1, 1}});
+  CHECK(allStuds.ok);
+  CHECK(allStuds.unlisted1x1 == 2);
 
   auto overlap = good;
   overlap[1] = PlacedPart{"3023", 0, "c", 1, 0, 2, 1};
@@ -408,8 +424,15 @@ static void testMatchBackendsAgree() {
     CHECK(detail::matchPixelsKernelOnHost(pixels.data(), pixels.size(), palette, 0.0f, &stats) ==
           reference);
     recheckedTotal += stats.rechecked;
+    // This many pixels takes the parallel re-check path in an OpenMP build.
+    CHECK(pixels.size() >= (size_t{1} << 16));
+    CHECK(stats.threads >= 1);
     CHECK(detail::matchPixelsKernelOnHost(pixels.data(), pixels.size(), palette, 2e-5f) ==
           reference);
+    // A small batch stays on the calling thread.
+    std::vector<int> few(reference.begin(), reference.begin() + 500);
+    CHECK(detail::matchPixelsKernelOnHost(pixels.data(), 500, palette, 2e-5f, &stats) == few);
+    CHECK(stats.threads == 1);
   }
   // The re-check is a rare path, not the common one.
   CHECK(recheckedTotal < static_cast<int64_t>(pixels.size()) * 4 / 10);
@@ -582,6 +605,11 @@ static void testBenchOutputs() {
 
   std::ifstream summary(cfg.outDir + "/summary.json");
   std::string text((std::istreambuf_iterator<char>(summary)), std::istreambuf_iterator<char>());
+  CHECK(text.find("\"output_ms_sum\"") != std::string::npos);
+  CHECK(text.find("\"unlisted_1x1\": 0") != std::string::npos);
+  CHECK(s.outputMsSum > 0);
+  CHECK(s.outputMsMax > 0 && s.outputMsMax <= s.outputMsSum);
+  CHECK(s.unlisted1x1 == 0);
   CHECK(text.find("\"results_digest\": \"" + s.resultsDigest + "\"") != std::string::npos);
   CHECK(text.find("\"team_size\": " + std::to_string(s.teamSize)) != std::string::npos);
   CHECK(text.find("\"path\": \"builtin-smoke\"") != std::string::npos);
@@ -637,6 +665,53 @@ static void testBenchFailuresAreRecorded() {
   CHECK(records.at("missing|8|greedy|0").outcome == "input_error");
   CHECK(!records.at("missing|8|greedy|0").error.empty());
   CHECK(records.at("pattern-solid|8|greedy|0").outcome == "ok");
+
+  // Ids and error text are arbitrary bytes (a Latin-1 file name here). They
+  // must not end the run from inside the parallel batch, and the output files
+  // must still be valid UTF-8 JSON.
+  {
+    TempDir tmp;
+    BenchConfig odd = cfg;
+    odd.inputs[0] = BenchInput{"caf\xE9", (tmp.path / "caf\xE9.png").string()};
+    odd.inputs.push_back(BenchInput{"na\xEFve", "pattern:checker"});
+    odd.outDir = (tmp.path / "run").string();
+    odd.writePlacements = true;
+    BenchSummary o = runBench(catalog, odd, nullptr);
+    CHECK(o.tasks.size() == 3);
+    CHECK(o.tasksError == 1);
+    CHECK(o.validMosaics == 2);
+    CHECK(byKey(o).at("caf\xE9|8|greedy|0").outcome == "input_error");
+    std::ifstream in(odd.outDir + "/records.jsonl");
+    std::string line;
+    size_t lines = 0;
+    bool sawReplacement = false;
+    while (std::getline(in, line)) {
+      lines++;
+      CHECK(line.find('\xE9') == std::string::npos);
+      CHECK(line.find('\xEF') == std::string::npos || line.find("\xEF\xBF\xBD") != std::string::npos);
+      sawReplacement = sawReplacement || line.find("caf\xEF\xBF\xBD") != std::string::npos;
+    }
+    CHECK(lines == 3);
+    CHECK(sawReplacement);
+    std::ifstream summary(odd.outDir + "/summary.json");
+    std::string text((std::istreambuf_iterator<char>(summary)),
+                     std::istreambuf_iterator<char>());
+    CHECK(text.find("\"results_digest\"") != std::string::npos);
+    CHECK(text.find("caf\xEF\xBF\xBD") != std::string::npos);
+  }
+
+  // An output directory that cannot be created fails before any work, with the path named.
+  {
+    bool refused = false;
+    try {
+      BenchConfig blocked = cfg;
+      blocked.outDir = "/proc/lego-bench-no-such-dir/run";
+      runBench(catalog, blocked, nullptr);
+    } catch (const std::runtime_error& e) {
+      refused = std::string(e.what()).find("/proc/lego-bench-no-such-dir/run") != std::string::npos;
+    }
+    CHECK(refused);
+  }
 
   // A wall-clock-limited solver is reported as a timeout, never as ok.
   BenchConfig tight;

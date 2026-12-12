@@ -36,7 +36,8 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
       libsqlite3-0 libgomp1 ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --home /app lego \
+    && groupadd --system --gid 10001 lego \
+    && useradd --system --uid 10001 --gid 10001 --home /app lego \
     && mkdir -p /app/scripts /app/samples /data /jobs \
     && chown -R lego:lego /app /data /jobs
 WORKDIR /app
@@ -47,7 +48,9 @@ COPY --from=native /src/native/build/lego_native_tests /src/native/build/lego_ho
 COPY --from=native /src/scripts/smoke_modes.sh /app/scripts/
 COPY --from=native /src/samples/ /app/samples/
 
-USER lego
+# Numeric, so Kubernetes can verify runAsNonRoot. Output directories on a
+# mounted volume must be writable by 10001:10001 (see docs/compute-modes.md).
+USER 10001:10001
 ENV PATH=/app:$PATH \
     LEGO_DB_PATH=/data/bricks.db \
     LEGO_JOBS_PATH=/jobs

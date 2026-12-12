@@ -20,6 +20,9 @@ struct Timings {
 /** True when this binary was built with the CUDA kernel. */
 bool compiled();
 
+/** CMAKE_CUDA_ARCHITECTURES of the build, comma-separated; empty in the stub. */
+std::string architectures();
+
 /**
  * Creates the CUDA context on device 0 if needed. Returns false and fills
  * `reason` when no device is usable. Never throws.

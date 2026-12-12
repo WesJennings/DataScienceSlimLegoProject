@@ -9,6 +9,9 @@
 # The GPU is requested with the `nvidia.com/gpu` resource. The Job first proves
 # the GPU path (unit tests and smoke test compare CUDA output with the CPU),
 # then times color matching per backend, then runs a batch with GPU matching.
+#
+# The container runs as uid/gid 10001, so /data/lego/runs on the PVC must be
+# writable by that user. Run k8s/pvc-prep-job.yaml once before the first Job.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -36,13 +39,22 @@ spec:
       #             - key: nvidia.com/gpu.product
       #               operator: In
       #               values: ["NVIDIA-GeForce-RTX-3090"]
+      # Private registry: create the secret once, then uncomment.
+      # imagePullSecrets:
+      #   - name: gitlab-registry
       containers:
         - name: bench
           image: ${LEGO_IMAGE}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
           command: ["bash", "-c"]
           args:
             - |
               set -euo pipefail
+              mkdir -p /data/lego/runs/${RUN_ID}
               nvidia-smi || true
               lego_bench info
               lego_bench_tests

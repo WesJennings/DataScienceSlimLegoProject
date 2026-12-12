@@ -20,6 +20,12 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 option(LEGO_ENABLE_OPENMP "Run independent mosaics in an OpenMP parallel loop" ON)
 option(LEGO_ENABLE_CUDA "Build the CUDA color-matching backend (needs the CUDA toolkit)" OFF)
 set(LEGO_GIT_COMMIT "" CACHE STRING "Source commit recorded in benchmark output")
+# GPU generations the kernel is precompiled for. A GPU that is not listed still
+# works: the driver compiles the kernel from PTX at the first launch, which is
+# slow and would land inside a timed phase. 52 keeps every GPU the toolkit
+# supports usable. -DCMAKE_CUDA_ARCHITECTURES=... overrides this list.
+set(LEGO_CUDA_ARCHITECTURES "52;61;70;75;80;86;89;90" CACHE STRING
+    "CUDA architectures to precompile the matching kernel for")
 
 find_package(SQLite3 REQUIRED)
 find_package(Threads REQUIRED)
@@ -52,7 +58,11 @@ if(LEGO_ENABLE_CUDA)
   if(NOT DEFINED CMAKE_CUDA_RUNTIME_LIBRARY)
     set(CMAKE_CUDA_RUNTIME_LIBRARY Static)
   endif()
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT DEFINED ENV{CUDAARCHS})
+    set(CMAKE_CUDA_ARCHITECTURES "${LEGO_CUDA_ARCHITECTURES}")
+  endif()
   enable_language(CUDA)
+  string(REPLACE ";" "," LEGO_CUDA_ARCH_TEXT "${CMAKE_CUDA_ARCHITECTURES}")
 endif()
 
 if("${LEGO_GIT_COMMIT}" STREQUAL "")
@@ -73,6 +83,9 @@ endif()
 
 message(STATUS "LEGO compute modes: OpenMP=${LEGO_HAVE_OPENMP} CUDA=${LEGO_ENABLE_CUDA} "
                "commit=${LEGO_GIT_COMMIT_DETECTED}")
+if(LEGO_ENABLE_CUDA)
+  message(STATUS "LEGO CUDA architectures: ${LEGO_CUDA_ARCH_TEXT}")
+endif()
 
 # Engine: mosaic math. No HTTP, no job knowledge.
 set(LEGO_ENGINE_SRC
@@ -86,7 +99,9 @@ set(LEGO_ENGINE_SRC
 if(LEGO_ENABLE_CUDA)
   list(APPEND LEGO_ENGINE_SRC src/engine/match_cuda.cu)
   # Keep GPU arithmetic close to the host's: no fused multiply-add contraction.
-  set_source_files_properties(src/engine/match_cuda.cu PROPERTIES COMPILE_OPTIONS "--fmad=false")
+  set_source_files_properties(src/engine/match_cuda.cu PROPERTIES
+    COMPILE_OPTIONS "--fmad=false;-Wno-deprecated-gpu-targets"
+    COMPILE_DEFINITIONS "LEGO_CUDA_ARCHITECTURES=\"${LEGO_CUDA_ARCH_TEXT}\"")
 else()
   list(APPEND LEGO_ENGINE_SRC src/engine/match_cuda_stub.cpp)
 endif()

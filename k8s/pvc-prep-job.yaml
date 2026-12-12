@@ -1,0 +1,62 @@
+# Template: one-time PVC preparation. Not yet run on Nautilus.
+#
+# The benchmark images run as uid/gid 10001. A directory that a root pod
+# created on the PVC is normally root:root 755, so the benchmark could not
+# create /data/lego/runs/<RUN_ID> and would exit before writing a record.
+# This Job creates the layout the benchmark Jobs expect and hands the output
+# directory to 10001. It is the only Job here that runs as root.
+#
+#   export NAMESPACE=<namespace> PVC_NAME=<claim> LEGO_IMAGE=<registry/image@sha256:...>
+#   envsubst '$NAMESPACE $PVC_NAME $LEGO_IMAGE' < k8s/pvc-prep-job.yaml | kubectl apply -f -
+#
+# If the namespace does not allow root containers, run the same two commands
+# from whatever pod stages the inputs, or use `chmod 0777 /data/lego/runs`.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: lego-pvc-prep
+  namespace: ${NAMESPACE}
+  labels:
+    app: lego-bench
+    mode: prep
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: lego-bench
+        mode: prep
+    spec:
+      restartPolicy: Never
+      # Private registry: create the secret once, then uncomment.
+      # imagePullSecrets:
+      #   - name: gitlab-registry
+      containers:
+        - name: prep
+          image: ${LEGO_IMAGE}
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              mkdir -p /data/lego/inputs /data/lego/runs
+              chown 10001:10001 /data/lego/runs
+              ls -ldn /data/lego /data/lego/inputs /data/lego/runs
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: ${PVC_NAME}

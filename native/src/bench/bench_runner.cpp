@@ -4,6 +4,7 @@
 #include "lego/layout_check.hpp"
 #include "lego/packers.hpp"
 #include "lego/pipeline.hpp"
+#include "json_out.hpp"
 #include "runtime_info.hpp"
 
 #include "json.hpp"
@@ -21,6 +22,9 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
+
+#include <unistd.h>
 
 #if defined(_OPENMP)
 #include <omp.h>
@@ -162,6 +166,7 @@ json taskToJson(const TaskRecord& t, const std::string& runId) {
   o["proven_optimal"] = t.provenOptimal;
   o["pieces"] = t.pieces;
   o["layout_hash"] = t.layoutHash;
+  o["unlisted_1x1"] = t.unlisted1x1;
   o["solver_ms"] = round3(t.solverMs);
   o["validate_ms"] = round3(t.validateMs);
   o["thread"] = t.thread;
@@ -194,6 +199,9 @@ json buildToJson() {
   o["compiler"] = buildCompiler();
   o["openmp"] = matchOpenMpCompiled();
   o["cuda"] = matchCudaCompiled();
+  if (matchCudaCompiled()) {
+    o["cuda_architectures"] = matchCudaArchitectures();
+  }
   return o;
 }
 
@@ -266,12 +274,16 @@ class RecordSink {
 
   /** Called by the worker that finished the task. One line, flushed, so a killed Job keeps it. */
   void emit(const TaskRecord& t) {
-    std::string line = taskToJson(t, runId_).dump();
+    const auto t0 = Clock::now();
+    std::string line = dumpJson(taskToJson(t, runId_));
     std::lock_guard<std::mutex> lock(mutex_);
     done_++;
     if (file_.is_open()) {
       file_ << line << '\n';
       file_.flush();
+      if (!file_) {
+        throw std::runtime_error("writing records.jsonl failed");
+      }
     }
     if (log_) {
       *log_ << "[task " << done_ << "/" << total_ << "] " << t.inputId << " " << t.targetStuds
@@ -283,16 +295,44 @@ class RecordSink {
       }
       *log_ << std::endl;
     }
+    addOutputTimeLocked(msSince(t0));
   }
 
+  /** Output work a task did outside emit(), such as its placements file. */
+  void addOutputTime(double ms) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    addOutputTimeLocked(ms);
+  }
+
+  /** Only read after the batch, when no worker is running. */
+  double outputMsSum() const { return outputMsSum_; }
+  double outputMsMax() const { return outputMsMax_; }
+
  private:
+  void addOutputTimeLocked(double ms) {
+    outputMsSum_ += ms;
+    outputMsMax_ = std::max(outputMsMax_, ms);
+  }
+
   std::string runId_;
   std::ostream* log_;
   int total_;
   int done_ = 0;
+  double outputMsSum_ = 0;
+  double outputMsMax_ = 0;
   std::ofstream file_;
   std::mutex mutex_;
 };
+
+void makeOutputDir(const std::string& dir) {
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  if (ec) {
+    throw std::runtime_error("cannot create output directory " + dir + ": " + ec.message() +
+                             " (running as uid " + std::to_string(::getuid()) +
+                             "; that user must be able to write there)");
+  }
+}
 
 void writePlacements(const std::string& path, const TaskRecord& t,
                      const std::vector<PlacedPart>& placed) {
@@ -322,7 +362,10 @@ void writePlacements(const std::string& path, const TaskRecord& t,
   if (!out) {
     throw std::runtime_error("could not write " + path);
   }
-  out << doc.dump(1) << '\n';
+  out << dumpJson(doc, 1) << '\n';
+  if (!out) {
+    throw std::runtime_error("writing " + path + " failed");
+  }
 }
 
 json summaryToJson(const BenchSummary& s, const BenchConfig& cfg, const Catalog& catalog,
@@ -387,12 +430,15 @@ json summaryToJson(const BenchSummary& s, const BenchConfig& cfg, const Catalog&
   tasks["invalid"] = s.tasksInvalid;
   tasks["error"] = s.tasksError;
   tasks["valid_mosaics"] = s.validMosaics;
+  tasks["unlisted_1x1"] = s.unlisted1x1;
   o["tasks"] = std::move(tasks);
 
   const double batchSeconds = s.solveBatchMs / 1000.0;
   json perf;
   perf["solver_ms_sum"] = round3(s.solverMsSum);
   perf["validate_ms_sum"] = round3(s.validateMsSum);
+  perf["output_ms_sum"] = round3(s.outputMsSum);
+  perf["output_ms_max"] = round3(s.outputMsMax);
   perf["mosaics_per_second"] = batchSeconds > 0 ? round3(s.validMosaics / batchSeconds) : 0.0;
   perf["batch_cpu_seconds"] = round3(s.batchCpuSeconds);
   perf["batch_cpu_utilization"] =
@@ -484,9 +530,9 @@ BenchSummary runBench(const Catalog& catalog, const BenchConfig& configIn, std::
   }
 
   if (!cfg.outDir.empty()) {
-    std::filesystem::create_directories(cfg.outDir);
+    makeOutputDir(cfg.outDir);
     if (cfg.writePlacements) {
-      std::filesystem::create_directories(cfg.outDir + "/placements");
+      makeOutputDir(cfg.outDir + "/placements");
     }
   }
 
@@ -656,6 +702,7 @@ BenchSummary runBench(const Catalog& catalog, const BenchConfig& configIn, std::
       rec.stats = result.stats;
       rec.pieces = result.pieceCount();
       rec.valid = check.ok;
+      rec.unlisted1x1 = check.unlisted1x1;
       rec.layoutHash = hex64(layoutHash(result.placed));
       rec.provenOptimal = (task.solver == "dlx" || task.solver == "ilp") && check.ok &&
                           result.stats.exactComponents == result.stats.components;
@@ -673,7 +720,9 @@ BenchSummary runBench(const Catalog& catalog, const BenchConfig& configIn, std::
         const std::string name = safeFileName(input.id) + "_s" +
                                  std::to_string(g.targetStuds) + "_" + task.solver + "_r" +
                                  std::to_string(task.repeat) + ".json";
+        t0 = Clock::now();
         writePlacements(cfg.outDir + "/placements/" + name, rec, result.placed);
+        sink.addOutputTime(msSince(t0));
       }
     } catch (const std::exception& e) {
       rec.outcome = "error";
@@ -681,6 +730,27 @@ BenchSummary runBench(const Catalog& catalog, const BenchConfig& configIn, std::
       rec.error = e.what();
     }
     sink.emit(rec);
+  };
+
+  // An exception must not leave an OpenMP region (that ends the process with
+  // no summary). Solver failures are already recorded per task; what can
+  // still throw is writing the record itself, which stops the run cleanly.
+  std::mutex failureMutex;
+  std::string batchFailure;
+  auto runTaskGuarded = [&](int ti) {
+    try {
+      runTask(ti);
+    } catch (const std::exception& e) {
+      std::lock_guard<std::mutex> lock(failureMutex);
+      if (batchFailure.empty()) {
+        batchFailure = e.what();
+      }
+    } catch (...) {
+      std::lock_guard<std::mutex> lock(failureMutex);
+      if (batchFailure.empty()) {
+        batchFailure = "unknown error";
+      }
+    }
   };
 
   // Phase 4: the measured batch. Tasks are independent, so a dynamic schedule
@@ -695,12 +765,12 @@ BenchSummary runBench(const Catalog& catalog, const BenchConfig& configIn, std::
     team = omp_get_num_threads();
 #pragma omp for schedule(dynamic, 1)
     for (int ti = 0; ti < taskCount; ti++) {
-      runTask(ti);
+      runTaskGuarded(ti);
     }
   }
 #else
   for (int ti = 0; ti < taskCount; ti++) {
-    runTask(ti);
+    runTaskGuarded(ti);
   }
 #endif
   summary.solveBatchMs = msSince(batchStart);
@@ -711,6 +781,11 @@ BenchSummary runBench(const Catalog& catalog, const BenchConfig& configIn, std::
   summary.cpuUserSeconds = usageAfter.userSeconds;
   summary.cpuSystemSeconds = usageAfter.systemSeconds;
   summary.peakRssKb = usageAfter.peakRssKb;
+  summary.outputMsSum = sink.outputMsSum();
+  summary.outputMsMax = sink.outputMsMax();
+  if (!batchFailure.empty()) {
+    throw std::runtime_error("task output failed, run stopped: " + batchFailure);
+  }
 
   std::map<std::pair<std::string, int>, std::vector<double>> timesByGroup;
   std::map<std::pair<std::string, int>, SolverAggregate> groups;
@@ -730,6 +805,7 @@ BenchSummary runBench(const Catalog& catalog, const BenchConfig& configIn, std::
     if (t.valid) {
       summary.validMosaics++;
     }
+    summary.unlisted1x1 += t.unlisted1x1;
     summary.solverMsSum += t.solverMs;
     summary.validateMsSum += t.validateMs;
     auto key = std::make_pair(t.solver, t.targetStuds);
@@ -768,7 +844,10 @@ BenchSummary runBench(const Catalog& catalog, const BenchConfig& configIn, std::
     if (!out) {
       throw std::runtime_error("could not write " + path);
     }
-    out << summaryToJson(summary, cfg, catalog, rt).dump(2) << '\n';
+    out << dumpJson(summaryToJson(summary, cfg, catalog, rt), 2) << '\n';
+    if (!out) {
+      throw std::runtime_error("writing " + path + " failed");
+    }
   }
   return summary;
 }
@@ -789,8 +868,9 @@ std::string describeEnvironment(bool probeCuda) {
     cuda["device"] = info.cudaDevice;
     cuda["reason"] = info.cudaReason;
   }
+  cuda["architectures"] = matchCudaArchitectures();
   o["cuda"] = std::move(cuda);
-  return o.dump(2);
+  return dumpJson(o, 2);
 }
 
 }  // namespace bench

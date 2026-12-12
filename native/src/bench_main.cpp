@@ -236,7 +236,7 @@ int runCommand(Args& args) {
             << " batch_cpu_s=" << s.batchCpuSeconds << " peak_rss_kb=" << s.peakRssKb << "\n";
   std::cout << "[summary] phases_ms load_sample=" << s.loadSampleMs << " match=" << s.matchMs
             << " (" << s.match.backend << ") grid_build=" << s.gridBuildMs
-            << " total=" << s.totalMs << "\n";
+            << " total=" << s.totalMs << " task_output_sum=" << s.outputMsSum << "\n";
   std::cout << "[summary] results_digest=" << s.resultsDigest
             << " reproducible=" << (s.tasksTimeout == 0 ? "yes" : "no") << "\n";
   if (!cfg.outDir.empty()) {

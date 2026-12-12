@@ -117,7 +117,7 @@ export LEGO_DB_PATH=$PWD/data/bricks.db
 for n in 1 2 4; do
   OMP_NUM_THREADS=$n ./native/build/lego_bench run --input samples/BackgroundSS.png \
     --input pattern:gradient --input pattern:noise --sizes 32,48 --solvers anneal \
-    --repeats 2 --expect-threads $n --out runtime/scale-$n
+    --repeats 3 --expect-threads $n --out runtime/scale-$n
 done
 
 # color-matching time per backend (cpu, openmp, cuda when available)
@@ -143,9 +143,11 @@ docker build -t lego-bench:cpu --build-arg GIT_COMMIT="$(git rev-parse HEAD)" .
 docker build -f Dockerfile.cuda -t lego-bench:cuda --build-arg GIT_COMMIT="$(git rev-parse HEAD)" .
 ```
 
-Both images run the tests during the build and start `lego_bench`. Job
-templates are in [`k8s/`](k8s/): `bench-cpu-job.yaml` ties `OMP_NUM_THREADS` to
-the CPU limit, `bench-cuda-job.yaml` requests `nvidia.com/gpu: "1"`. See
+Both images run the tests during the build, start `lego_bench` and run as
+uid/gid 10001. Job templates are in [`k8s/`](k8s/): `pvc-prep-job.yaml` makes
+the output directory on the PVC writable for that user (run it once),
+`bench-cpu-job.yaml` ties `OMP_NUM_THREADS` to the CPU limit,
+`bench-cuda-job.yaml` requests `nvidia.com/gpu: "1"`. See
 [`docs/compute-modes.md`](docs/compute-modes.md#kubernetes).
 
 ## Catalog (`data/bricks.db`)

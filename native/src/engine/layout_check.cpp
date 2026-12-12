@@ -14,9 +14,6 @@ std::string describe(const PlacedPart& p) {
 }
 
 bool footprintListed(const PlateCatalog& catalog, const PlacedPart& p) {
-  if (p.partNum == DEFAULT_STUD_PART && p.w == 1 && p.h == 1) {
-    return true;
-  }
   for (const PlateSize& size : catalog.footprintsForColor(p.colorId)) {
     if (size.partNum == p.partNum && size.w == p.w && size.h == p.h) {
       return true;
@@ -54,8 +51,12 @@ LayoutCheck validateLayout(const PlateCatalog& catalog, const StudGrid& studs,
       return out;
     }
     if (!footprintListed(catalog, p)) {
-      out.error = "footprint not in catalog for this color: " + describe(p);
-      return out;
+      if (p.partNum == DEFAULT_STUD_PART && p.w == 1 && p.h == 1) {
+        out.unlisted1x1++;
+      } else {
+        out.error = "footprint not in catalog for this color: " + describe(p);
+        return out;
+      }
     }
     for (int dy = 0; dy < p.h; dy++) {
       for (int dx = 0; dx < p.w; dx++) {

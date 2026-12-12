@@ -60,6 +60,7 @@ ctest --test-dir native/build --output-on-failure
 |--------------|---------|--------|
 | `LEGO_ENABLE_OPENMP` | `ON` | OpenMP task loop and OpenMP matcher. If the compiler has no OpenMP, the build continues serially with a warning. |
 | `LEGO_ENABLE_CUDA` | `OFF` | Compiles `match_cuda.cu`. Configure fails with a clear message if no CUDA compiler is found. Without it a stub is linked and nothing depends on CUDA. |
+| `LEGO_CUDA_ARCHITECTURES` | `52;61;70;75;80;86;89;90` | GPU generations the kernel is precompiled for. Other GPUs still work, but the driver compiles the kernel at its first launch, inside whatever phase is being timed. `lego_bench info` prints the list. |
 | `LEGO_GIT_COMMIT` | detected | Commit recorded in every summary (pass it in Docker builds). |
 
 A CUDA build still runs on a machine with no GPU: the backend reports itself
@@ -135,7 +136,7 @@ export LEGO_DB_PATH=$PWD/data/bricks.db
 # 2. Multi-core: same command at 1, 2 and 4 threads; digests must be equal
 for n in 1 2 4; do
   OMP_NUM_THREADS=$n ./native/build/lego_bench run --manifest inputs/manifest.txt \
-    --sizes 32 --solvers anneal --expect-threads $n --out runtime/omp-$n
+    --sizes 32 --solvers anneal --repeats 3 --expect-threads $n --out runtime/omp-$n
 done
 
 # 3. CUDA: correctness against the CPU, then timing per backend
@@ -195,11 +196,16 @@ Each task record has its identity (`input`, `target_studs`, `solver`,
 `repeat`, `seed`), the grid (`grid_width`, `grid_height`, `studs`, `grid_hash`,
 `grid_colors`, `largest_component`), the greedy baseline (`greedy_pieces`), the
 result (`outcome`, `solver_status`, `valid`, `proven_optimal`, `pieces`,
-`layout_hash`), timing (`solver_ms`, `validate_ms`, `thread`) and solver
-counters (`stats`). `summary.json` adds the build, runtime and thread
-information, the Kubernetes environment variables when present (`JOB_NAME`,
-`POD_NAME`, `NODE_NAME`, `CPU_LIMIT`, `LEGO_IMAGE`, ...), the catalog path and
-fingerprint, phase times, CPU time, peak memory and per-solver totals.
+`layout_hash`, `unlisted_1x1`), timing (`solver_ms`, `validate_ms`, `thread`)
+and solver counters (`stats`). `summary.json` adds the build, runtime and
+thread information, the Kubernetes environment variables when present
+(`JOB_NAME`, `POD_NAME`, `NODE_NAME`, `CPU_LIMIT`, `LEGO_IMAGE`, ...), the
+catalog path and fingerprint, phase times, CPU time, peak memory and
+per-solver totals.
+
+Text that is not valid UTF-8 (a Latin-1 file name used as an input id, for
+example) is written with the replacement character, so the output files are
+always valid JSON.
 
 `outcome` values:
 
@@ -208,12 +214,23 @@ fingerprint, phase times, CPU time, peak memory and per-solver totals.
 | `ok` | Valid layout. For `dlx`/`ilp` every component was solved exactly (`proven_optimal: true`). |
 | `fallback` | Valid layout, but `dlx`/`ilp` used the greedy fallback for components above its 64-cell limit. Reproducible. |
 | `timeout` | Valid layout, but a wall-clock guard cut the solver short. Not reproducible. |
-| `invalid` | The independent validator rejected the layout (overlap, gap, wrong color, plate not in the catalog). |
+| `invalid` | The independent validator rejected the layout (overlap, gap, out of bounds, wrong color, footprint the catalog does not list for that color). |
 | `error` | The solver threw. |
 | `input_error` | The image could not be loaded. Counted, and the rest of the batch still runs. |
 
 Every layout is checked by `validateLayout` (`native/src/engine/layout_check.cpp`),
 which does not share code with the packers.
+
+What "valid" means exactly: every part lies inside the grid, covers studs of
+its own color only, overlaps nothing, every stud is covered once, and every
+footprint is listed in the catalog for that color. There is one exception to
+the last rule. The packers place a 1x1 plate (part `3024`) as a last resort
+when a color lists no footprint that fits, so the validator accepts a `3024`
+1x1 in any color and counts it in `unlisted_1x1` (per task, and summed under
+`tasks` in the summary). With a catalog loaded from `bricks.db` the count is
+always 0, because the palette is exactly the colors in which part `3024`
+exists. A non-zero value means some "valid" layouts use a plate the catalog
+does not offer in that color.
 
 ## Reproducibility rules
 
@@ -236,6 +253,30 @@ For the scaling experiment keep the workload, seed and image identical and
 change only the CPU allocation; `solve_batch_ms` in `summary.json` is the
 measured parallel section. Speedup is `T(1) / T(p)`.
 
+## Measuring scaling
+
+The parallel unit is a whole task, so what scales is batch throughput, and the
+number of tasks per thread limits it.
+
+- **Use `--repeats 3` or more, and the same value for every allocation.** One
+  pass over 12 inputs is 12 tasks: about 3 per thread at 4 threads. Task times
+  differ by input (2 to 3 times for annealing), so the last tasks leave
+  threads idle and cap the speedup. On the development VM, 12 annealing tasks
+  gave a speedup of about 3.4 at 4 threads and the same workload with 3
+  repeats (36 tasks) about 3.8. `k8s/bench-cpu-job.yaml` uses 3.
+- **Describe the result as task-level throughput.** No single mosaic gets
+  faster. The summary records the task count, so tasks per thread can be
+  stated next to each speedup.
+- **`solve_batch_ms` includes each task's own output.** A task writes its
+  record line, flushed so that a killed Job keeps it, before it takes the next
+  task, and one lock serializes those writes. `output_ms_sum` and
+  `output_ms_max` under `performance` in the summary are the thread time spent
+  there, including waiting for the lock. Locally this was under 0.3% of the
+  batch. Check it on the PVC: if it is not negligible, storage latency is part
+  of the measurement.
+- **Leave `--write-placements` off for scaling runs.** It adds one file per
+  task inside the measured batch (its time is included in `output_ms_sum`).
+
 ## CUDA matching is exact
 
 GPU floating point does not have to round like the host, so a plain port could
@@ -253,6 +294,18 @@ The result is bit-identical to the CPU for every pixel, which is what the
 tests and the smoke test assert. `match-bench` reports how many pixels were
 re-checked (about 2 to 3 percent with the real 69-color catalog).
 
+The re-check is host work, so it counts against the GPU's time
+(`recheck_ms` in the match statistics). Batches of 65,536 pixels or more
+re-check on the OpenMP team; the statistics record the thread count. The
+margin is deliberately wide. With the real 69-color catalog and random
+pixels, 1e-4 re-checks 2.8% of pixels, 1e-5 would re-check 0.29% and 1e-6
+0.03%. The real device-vs-host difference is expected to be far below 1e-4,
+but it has not been measured on a GPU, and a margin below it would break the
+guarantee without any error. So the margin stays at 1e-4 for now. Measure the
+difference first, then set `kRecheckMargin` in `match_kernel.hpp` to about ten
+times the largest value seen. Until then, read GPU speedups from `match-bench`
+as a lower bound.
+
 The kernel body lives in one header (`native/src/engine/match_kernel.hpp`)
 compiled both by `nvcc` and by the host compiler. Tests run it on the host with
 injected rounding noise, so the flag-and-recheck logic is exercised even on a
@@ -262,10 +315,14 @@ machine with no GPU.
 
 Templates (filled with `envsubst`, see the header of each file):
 
+- `k8s/pvc-prep-job.yaml`: run once before the first benchmark Job. It creates
+  `lego/inputs` and `lego/runs` on the PVC and gives `lego/runs` to uid/gid
+  10001.
 - `k8s/bench-cpu-job.yaml`: CPU and multi-core. `CPUS` sets the request, the
   limit and, through `resourceFieldRef: limits.cpu`, `OMP_NUM_THREADS`, so the
   team size cannot drift from the allocation. `--expect-threads` fails the Job
   if it does. Use `CPUS=1` for CPU-only runs and `1`, `2`, `4` for scaling.
+  `--repeats` is fixed at 3 (see [Measuring scaling](#measuring-scaling)).
 - `k8s/bench-cuda-job.yaml`: the CUDA image with one GPU.
 
 Requesting a GPU is one resource on the container, set equal in requests and
@@ -288,8 +345,25 @@ on `nvidia.com/gpu.product` (commented example in the template). The GPU Job
 first runs `lego_bench_tests` and the smoke test with `SMOKE_REQUIRE_CUDA=1`,
 then `match-bench`, then a batch with `--match-backend cuda`.
 
-Both templates expect the PVC to hold `lego/bricks.db`,
+The benchmark templates expect the PVC to hold `lego/bricks.db`,
 `lego/inputs/manifest.txt` and the images, and write to `lego/runs/<RUN_ID>/`.
+
+**Write permission.** Both images run as uid/gid 10001, and the templates set
+`runAsNonRoot`, `runAsUser: 10001` and `allowPrivilegeEscalation: false`.
+Directories that a root pod created on the PVC are normally `root:root 755`,
+and `fsGroup` is generally not applied on CephFS, so without preparation the
+benchmark cannot create its run directory. It then exits with code 1 before
+doing any work and names the directory and its uid. `k8s/pvc-prep-job.yaml`
+fixes that once; the equivalent by hand, from any root pod that mounts the
+PVC, is:
+
+```bash
+mkdir -p /data/lego/inputs /data/lego/runs
+chown 10001:10001 /data/lego/runs      # or: chmod 0777 /data/lego/runs
+```
+
+**Private registry.** Each template has a commented `imagePullSecrets` entry
+for an image in a private registry.
 
 ## Verified and not yet verified
 
@@ -314,4 +388,6 @@ Not yet verified:
   pod. Run `lego_bench_tests` and `SMOKE_REQUIRE_CUDA=1 scripts/smoke_modes.sh`
   there before using any GPU timing.
 - The Kubernetes templates pass schema validation but have not been applied on
-  Nautilus.
+  Nautilus. That includes the PVC preparation Job and the assumption that the
+  namespace allows it to run as root.
+- `output_ms_sum` has only been measured on a local disk, not on the PVC.

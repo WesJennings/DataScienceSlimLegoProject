@@ -67,6 +67,14 @@ bool compiled() {
   return true;
 }
 
+std::string architectures() {
+#if defined(LEGO_CUDA_ARCHITECTURES)
+  return LEGO_CUDA_ARCHITECTURES;
+#else
+  return "";
+#endif
+}
+
 bool probe(std::string* device, std::string* reason) {
   std::lock_guard<std::mutex> lock(deviceMutex());
   int count = 0;
