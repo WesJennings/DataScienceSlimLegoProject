@@ -1,21 +1,34 @@
 # DATA SCI 8420 slim tree — native engine only
 #
-#   make setup  - Release build + run native/host tests
-#   make test   - same as setup
-#   make build  - Release binaries only (no tests)
-#   make cli    - headless CLI on samples/BackgroundSS.png (needs bricks.db)
-#   make clean  - remove native/build and runtime/
+#   make setup        - Release build (OpenMP on) + all tests + mode smoke test
+#   make test         - same as setup
+#   make build        - Release binaries only (no tests)
+#   make build-serial - CPU-only build without OpenMP in native/build-serial + tests
+#   make build-cuda   - CUDA build in native/build-cuda + tests (needs nvcc)
+#   make smoke        - CPU / OpenMP / CUDA smoke test on the default build
+#   make smoke-cuda   - same on the CUDA build; fails if no GPU is usable
+#   make cli          - headless CLI on samples/BackgroundSS.png (needs bricks.db)
+#   make clean        - remove native/build* and runtime/
 
-.PHONY: setup test build cli clean
+.PHONY: setup test build build-serial build-cuda smoke smoke-cuda cli clean
 
 setup test:
 	bash native/build.sh
 
 build:
-	bash -c 'set -euo pipefail; ROOT="$$(pwd)"; \
-	  export CXX="$${CXX:-/usr/bin/g++}"; \
-	  cmake -S "$$ROOT/native" -B "$$ROOT/native/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$$CXX"; \
-	  cmake --build "$$ROOT/native/build" -j"$$(nproc)"'
+	SKIP_TESTS=1 bash native/build.sh
+
+build-serial:
+	BUILD_DIR=native/build-serial LEGO_ENABLE_OPENMP=OFF bash native/build.sh
+
+build-cuda:
+	BUILD_DIR=native/build-cuda LEGO_ENABLE_CUDA=ON bash native/build.sh
+
+smoke: build
+	bash scripts/smoke_modes.sh native/build/lego_bench
+
+smoke-cuda:
+	SMOKE_REQUIRE_CUDA=1 bash scripts/smoke_modes.sh native/build-cuda/lego_bench
 
 cli: build
 	@test -f "$${LEGO_DB_PATH:-data/bricks.db}" || { \
@@ -24,4 +37,4 @@ cli: build
 	  ./native/build/lego_cli samples/BackgroundSS.png runtime/cli 32 greedy
 
 clean:
-	rm -rf native/build runtime
+	rm -rf native/build native/build-serial native/build-cuda runtime

@@ -1,0 +1,119 @@
+# Template: GPU Job for the lego-bench:cuda image (Dockerfile.cuda).
+# Not yet run on Nautilus. Fill in the variables, then:
+#
+#   export NAMESPACE=<namespace> PVC_NAME=<claim> LEGO_IMAGE=<registry/image-cuda@sha256:...>
+#   export CPUS=4 RUN_ID=cuda-r1
+#   envsubst '$NAMESPACE $PVC_NAME $LEGO_IMAGE $CPUS $RUN_ID' \
+#     < k8s/bench-cuda-job.yaml | kubectl apply -f -
+#
+# The GPU is requested with the `nvidia.com/gpu` resource. The Job first proves
+# the GPU path (unit tests and smoke test compare CUDA output with the CPU),
+# then times color matching per backend, then runs a batch with GPU matching.
+#
+# The container runs as uid/gid 10001, so /data/lego/runs on the PVC must be
+# writable by that user. Run k8s/pvc-prep-job.yaml once before the first Job.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: lego-bench-${RUN_ID}
+  namespace: ${NAMESPACE}
+  labels:
+    app: lego-bench
+    mode: cuda
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        app: lego-bench
+        mode: cuda
+    spec:
+      restartPolicy: Never
+      # Optional: pin a GPU model so repeated runs are comparable.
+      # affinity:
+      #   nodeAffinity:
+      #     requiredDuringSchedulingIgnoredDuringExecution:
+      #       nodeSelectorTerms:
+      #         - matchExpressions:
+      #             - key: nvidia.com/gpu.product
+      #               operator: In
+      #               values: ["NVIDIA-GeForce-RTX-3090"]
+      # Private registry: create the secret once, then uncomment.
+      # imagePullSecrets:
+      #   - name: gitlab-registry
+      containers:
+        - name: bench
+          image: ${LEGO_IMAGE}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              mkdir -p /data/lego/runs/${RUN_ID}
+              nvidia-smi || true
+              lego_bench info
+              lego_bench_tests
+              SMOKE_REQUIRE_CUDA=1 SMOKE_OUT=/data/lego/runs/${RUN_ID}/smoke \
+                bash /app/scripts/smoke_modes.sh /app/lego_bench
+              lego_bench match-bench --backends all \
+                --pixels 4096,65536,1048576,16777216 \
+                --out /data/lego/runs/${RUN_ID}/match-bench.jsonl
+              lego_bench run \
+                --manifest /data/lego/inputs/manifest.txt \
+                --input-root /data/lego/inputs \
+                --sizes 8,16,32 --solvers greedy,anneal --repeats 1 --seed 8420 \
+                --match-backend cuda \
+                --expect-threads ${CPUS} \
+                --out /data/lego/runs/${RUN_ID}/batch --run-id ${RUN_ID}
+          env:
+            - name: OMP_NUM_THREADS
+              valueFrom:
+                resourceFieldRef:
+                  containerName: bench
+                  resource: limits.cpu
+                  divisor: "1"
+            - name: LEGO_DB_PATH
+              value: /data/lego/bricks.db
+            - name: LEGO_IMAGE
+              value: ${LEGO_IMAGE}
+            - name: JOB_NAME
+              value: lego-bench-${RUN_ID}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: CPU_LIMIT
+              valueFrom:
+                resourceFieldRef:
+                  containerName: bench
+                  resource: limits.cpu
+                  divisor: "1"
+          resources:
+            requests:
+              cpu: "${CPUS}"
+              memory: 2Gi
+              nvidia.com/gpu: "1"
+            limits:
+              cpu: "${CPUS}"
+              memory: 2Gi
+              nvidia.com/gpu: "1"
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: ${PVC_NAME}

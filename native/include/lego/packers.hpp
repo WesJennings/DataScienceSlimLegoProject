@@ -26,10 +26,18 @@ std::vector<PlacedPart> greedyComponent(const PlateCatalog& catalog,
 PackResult packGreedy(const PlateCatalog& catalog, const StudGrid& studs);
 PackResult packRle(const PlateCatalog& catalog, const StudGrid& studs);
 PackResult packComponent(const PlateCatalog& catalog, const StudGrid& studs);
-PackResult packIlp(const PlateCatalog& catalog, const StudGrid& studs);
-PackResult packDlx(const PlateCatalog& catalog, const StudGrid& studs);
-PackResult packAnneal(const PlateCatalog& catalog, const StudGrid& studs);
+PackResult packIlp(const PlateCatalog& catalog, const StudGrid& studs,
+                   const PackOptions& options = {});
+PackResult packDlx(const PlateCatalog& catalog, const StudGrid& studs,
+                   const PackOptions& options = {});
+PackResult packAnneal(const PlateCatalog& catalog, const StudGrid& studs,
+                      const PackOptions& options = {});
 
-PackResult pack(const std::string& mode, const PlateCatalog& catalog, const StudGrid& studs);
+/**
+ * Dispatch by mode name. Pure function of its arguments: no global state, so
+ * concurrent calls on a shared read-only catalog and grid are safe.
+ */
+PackResult pack(const std::string& mode, const PlateCatalog& catalog, const StudGrid& studs,
+                const PackOptions& options = {});
 
 }  // namespace lego

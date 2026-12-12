@@ -7,7 +7,8 @@ engine and packers used in DATA SCI 8420.
 | Doc | What it covers |
 |-----|----------------|
 | [architecture.md](architecture.md) | Ops: safety table, retention, env vars |
-| [native.md](native.md) | C++ engine + host, parity notes, CUDA seam |
+| [compute-modes.md](compute-modes.md) | CPU / OpenMP / CUDA: build, run, test, `lego_bench`, K8s |
+| [native.md](native.md) | C++ engine + host, parity notes |
 | [image.md](image.md) | Sampling and rendering |
 | [color.md](color.md) | LEGO color matching (OKLab) |
 | [packing.md](packing.md) | Packing overview, types, BOM, papers |

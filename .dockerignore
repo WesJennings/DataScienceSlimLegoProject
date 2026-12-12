@@ -1,6 +1,9 @@
 .git
 .DS_Store
 native/build
+native/build-*
+k8s
+docs
 runtime
 data/*.db
 *.log

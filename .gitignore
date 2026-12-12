@@ -4,8 +4,9 @@
 # Database (see data/README.md for how to obtain bricks.db)
 *.db
 
-# Native build
+# Native build (default, serial and CUDA build directories)
 native/build/
+native/build-*/
 
 # Per-job runtime data (CLI / future benchmark output)
 runtime/

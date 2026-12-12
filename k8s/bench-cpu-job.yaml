@@ -1,0 +1,116 @@
+# Template: CPU / multi-core benchmark Job for the lego-bench:cpu image.
+# Not yet run on Nautilus. Fill in the variables, then:
+#
+#   export NAMESPACE=<namespace> PVC_NAME=<claim> LEGO_IMAGE=<registry/image@sha256:...>
+#   export CPUS=4 RUN_ID=scale-c4-r1
+#   envsubst '$NAMESPACE $PVC_NAME $LEGO_IMAGE $CPUS $RUN_ID' \
+#     < k8s/bench-cpu-job.yaml | kubectl apply -f -
+#
+# CPUS is the whole allocation: request, limit and OpenMP team size. Use 1 for
+# the CPU-only runs and 1 / 2 / 4 for the scaling experiment. RUN_ID must be
+# unique per Job (lowercase letters, digits and dashes).
+#
+# The container runs as uid/gid 10001, so /data/lego/runs on the PVC must be
+# writable by that user. Run k8s/pvc-prep-job.yaml once before the first Job.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: lego-bench-${RUN_ID}
+  namespace: ${NAMESPACE}
+  labels:
+    app: lego-bench
+    mode: cpu
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        app: lego-bench
+        mode: cpu
+    spec:
+      restartPolicy: Never
+      # Private registry: create the secret once, then uncomment.
+      # imagePullSecrets:
+      #   - name: gitlab-registry
+      containers:
+        - name: bench
+          image: ${LEGO_IMAGE}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+          command: ["/app/lego_bench"]
+          args:
+            - run
+            - --manifest
+            - /data/lego/inputs/manifest.txt
+            - --input-root
+            - /data/lego/inputs
+            - --sizes
+            - "32"
+            - --solvers
+            - anneal
+            # Frozen for every CPU allocation. With one pass, 12 tasks over 4
+            # threads is about 3 tasks per thread, and the uneven tail caps
+            # the speedup; 3 passes give each thread about 9 and a longer
+            # batch to time. Change it only for all allocations at once.
+            - --repeats
+            - "3"
+            - --seed
+            - "8420"
+            # Fails fast if the OpenMP team does not equal the allocation.
+            - --expect-threads
+            - "${CPUS}"
+            - --out
+            - /data/lego/runs/${RUN_ID}
+            - --run-id
+            - ${RUN_ID}
+          env:
+            # Team size follows the CPU limit, so it cannot drift from the allocation.
+            - name: OMP_NUM_THREADS
+              valueFrom:
+                resourceFieldRef:
+                  containerName: bench
+                  resource: limits.cpu
+                  divisor: "1"
+            - name: LEGO_DB_PATH
+              value: /data/lego/bricks.db
+            # Copied into summary.json so results trace back to this Job.
+            - name: LEGO_IMAGE
+              value: ${LEGO_IMAGE}
+            - name: JOB_NAME
+              value: lego-bench-${RUN_ID}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: CPU_LIMIT
+              valueFrom:
+                resourceFieldRef:
+                  containerName: bench
+                  resource: limits.cpu
+                  divisor: "1"
+          resources:
+            requests:
+              cpu: "${CPUS}"
+              memory: 1Gi
+            limits:
+              cpu: "${CPUS}"
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: ${PVC_NAME}
