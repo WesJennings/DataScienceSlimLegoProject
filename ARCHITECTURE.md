@@ -275,7 +275,8 @@ runtime/jobs/<uuid>/
 | HTTP / upload rules | `native/src/host/http_server.cpp`, `upload_validator.cpp` |
 | Queue / timeout | `native/src/host/jobs.cpp` |
 | Mosaic steps | `native/src/host/pipeline.cpp` |
-| Engine / CUDA next | `native/src/engine/` · [`docs/native.md`](docs/native.md) |
+| Engine | `native/src/engine/` · [`docs/native.md`](docs/native.md) |
+| CPU / OpenMP / CUDA modes, `lego_bench` | `native/src/bench/` · [`docs/compute-modes.md`](docs/compute-modes.md) |
 | Block size default | `native/include/lego/types.hpp` |
 | Color matching | `native/src/engine/color_matcher.cpp` + `host/catalog.cpp` |
 | Packing | `native/src/engine/packers.cpp` |

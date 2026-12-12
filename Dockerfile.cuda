@@ -1,0 +1,66 @@
+# syntax=docker/dockerfile:1
+# Course image for the CUDA mode: the same lego_bench with OpenMP plus the
+# CUDA color-matching backend. Runs on CPU-only nodes too (the CUDA backend
+# reports itself unavailable and `--match-backend auto` uses the CPU).
+#
+#   docker build -f Dockerfile.cuda -t lego-bench:cuda \
+#     --build-arg GIT_COMMIT="$(git rev-parse HEAD)" .
+#
+# CUDA_VERSION must not be newer than the cluster's NVIDIA driver supports.
+ARG CUDA_VERSION=12.4.1
+ARG UBUNTU_VERSION=22.04
+
+# ---------- Stage 1: build with nvcc ----------
+FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu${UBUNTU_VERSION} AS native
+ARG GIT_COMMIT=unknown
+# Set to 0 to skip the unit tests and mode smoke test during the image build.
+ARG RUN_TESTS=1
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      build-essential cmake libsqlite3-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY native/ native/
+COPY scripts/ scripts/
+COPY samples/ samples/
+RUN cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release \
+      -DLEGO_ENABLE_OPENMP=ON -DLEGO_ENABLE_CUDA=ON \
+      -DLEGO_GIT_COMMIT=${GIT_COMMIT} \
+    && cmake --build native/build -j"$(nproc)" \
+      --target lego_bench lego_cli lego_native_tests lego_host_tests lego_bench_tests
+# No GPU exists during an image build, so the GPU-only checks skip here.
+# Run them on the cluster: SMOKE_REQUIRE_CUDA=1 scripts/smoke_modes.sh /app/lego_bench
+RUN if [ "${RUN_TESTS}" = "1" ]; then \
+      ./native/build/lego_native_tests \
+      && ./native/build/lego_host_tests \
+      && ./native/build/lego_bench_tests \
+      && bash scripts/smoke_modes.sh native/build/lego_bench; \
+    fi
+
+# ---------- Stage 2: runtime ----------
+# cudart is linked statically, so the small `base` image is enough: the NVIDIA
+# container runtime mounts the driver libraries when a GPU is requested.
+FROM nvidia/cuda:${CUDA_VERSION}-base-ubuntu${UBUNTU_VERSION}
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      libsqlite3-0 libgomp1 ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --home /app lego \
+    && mkdir -p /app/scripts /app/samples /data /jobs \
+    && chown -R lego:lego /app /data /jobs
+WORKDIR /app
+COPY --from=native /src/native/build/lego_bench /src/native/build/lego_cli /app/
+COPY --from=native /src/native/build/lego_native_tests /src/native/build/lego_host_tests \
+     /src/native/build/lego_bench_tests /app/
+COPY --from=native /src/scripts/smoke_modes.sh /app/scripts/
+COPY --from=native /src/samples/ /app/samples/
+
+USER lego
+ENV PATH=/app:$PATH \
+    LEGO_DB_PATH=/data/bricks.db \
+    LEGO_JOBS_PATH=/jobs
+VOLUME ["/data", "/jobs"]
+
+#   docker run --rm --gpus all lego-bench:cuda info
+#   docker run --rm --gpus all -e SMOKE_REQUIRE_CUDA=1 --entrypoint bash \
+#     lego-bench:cuda scripts/smoke_modes.sh /app/lego_bench
+ENTRYPOINT ["/app/lego_bench"]
+CMD ["--help"]
